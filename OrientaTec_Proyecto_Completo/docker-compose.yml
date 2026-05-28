@@ -1,0 +1,104 @@
+version: "3.9"
+
+networks:
+  orientatec-net:
+    driver: bridge
+
+volumes:
+  pgdata:
+
+services:
+  # ─────────────────────────────────────────
+  # 1. DATABASE: PostgreSQL + pgvector
+  # ─────────────────────────────────────────
+  db:
+    image: ankane/pgvector:latest
+    container_name: orientatec-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: orientatec
+      POSTGRES_USER: orientatec_user
+      POSTGRES_PASSWORD: orientatec_secret
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./db/init.sql:/docker-entrypoint-initdb.d/init.sql
+    networks:
+      - orientatec-net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U orientatec_user -d orientatec"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ─────────────────────────────────────────
+  # 2. AI BACKEND: Python FastAPI + LangChain
+  # ─────────────────────────────────────────
+  backend-ia:
+    build:
+      context: ./backend-ia
+      dockerfile: Dockerfile
+    container_name: orientatec-ia
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgresql://orientatec_user:orientatec_secret@db:5432/orientatec
+      PYTHONUNBUFFERED: "1"
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      - orientatec-net
+    expose:
+      - "8000"
+
+  # ─────────────────────────────────────────
+  # 3. MAIN BACKEND: Node.js + Express + Socket.IO
+  # ─────────────────────────────────────────
+  backend-node:
+    build:
+      context: ./backend-node
+      dockerfile: Dockerfile
+    container_name: orientatec-node
+    restart: unless-stopped
+    environment:
+      PORT: 3001
+      AI_SERVICE_URL: http://backend-ia:8000
+    depends_on:
+      - backend-ia
+    networks:
+      - orientatec-net
+    expose:
+      - "3001"
+
+  # ─────────────────────────────────────────
+  # 4. FRONTEND: React (Vite)
+  # ─────────────────────────────────────────
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: orientatec-frontend
+    restart: unless-stopped
+    depends_on:
+      - backend-node
+    networks:
+      - orientatec-net
+    expose:
+      - "80"
+
+  # ─────────────────────────────────────────
+  # 5. NGINX: Reverse Proxy
+  # ─────────────────────────────────────────
+  nginx:
+    image: nginx:1.25-alpine
+    container_name: orientatec-nginx
+    restart: unless-stopped
+    ports:
+      - "80:80"
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+    depends_on:
+      - frontend
+      - backend-node
+      - backend-ia
+    networks:
+      - orientatec-net
